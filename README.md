@@ -243,8 +243,11 @@ uses PulseAudio modules `module-null-sink`, `module-loopback`, and an output
 monitor to capture system audio. WSLg may reject those modules, so Windows
 system audio cannot be guaranteed. If that happens, SIT continues with the
 selected WSL microphone as a single track and marks the running recording as
-microphone-only; use **Upload File** for a recording that must include Windows
-audio. WSLg support is not the same as native Windows build support.
+microphone-only. Even when WSLg accepts them, that monitor hears only what WSL
+programs play: a meeting in the native Windows Teams or Zoom app never reaches
+WSL. To record such meetings, see
+[Windows meeting audio in WSL](#windows-meeting-audio-in-wsl) below, or use
+**Upload File**. WSLg support is not the same as native Windows build support.
 
 **Windows Start menu.** WSLg builds Start menu shortcuts only from system
 application directories, never from `~/.local/share/applications`, so
@@ -265,6 +268,111 @@ in `/etc/wsl.conf`, run `wsl --shutdown` in PowerShell, and then (re)run
 `python3 scripts/install-desktop.py`. The backend then starts with the
 distribution, so typing `sit` after a reboot opens the window immediately; the
 SSH tunnels connect by themselves once you are on the VPN.
+
+#### Windows meeting audio in WSL
+
+WSLg passes exactly one Windows device into WSL: the Windows **default input**,
+which SIT lists as the microphone *RDP Source*. To record both sides of a call
+held in a native Windows app, mix them into one input on the Windows side with
+the free, standard edition of
+[Voicemeeter](https://vb-audio.com/Voicemeeter/) and keep that input the
+Windows default:
+
+```
+meeting app speaker -> "Voicemeeter Input" -> A1 = your headphones or speakers (you hear it)
+                                           \-> B1
+your microphone ------> hardware input 1 ---> B1 (you do not hear yourself)
+B1 = "Voicemeeter Out B1" = Windows default input -> RDP Source -> SIT
+```
+
+`scripts/windows/` sets this up and keeps it set. Its watcher runs hidden at
+logon as the per-user scheduled task *SIT audio* (no administrator rights) and,
+every 3 s, starts Voicemeeter if it is not running, points A1 and the Windows
+default output at the first of your headphones that is connected (otherwise at
+the speakers), and puts the default input back on *Voicemeeter Out B1* when
+Windows moves it, which Windows does when a Bluetooth headset connects. The
+default output is switched only when the headphones come or go, so an output
+picked by hand stays. The recorded microphone is always the configured one,
+never a Bluetooth headset's: using it switches the headset to the narrowband
+Hands-Free profile.
+
+1. Install Voicemeeter and restart Windows:
+   `winget install --id VB-Audio.Voicemeeter --exact` in PowerShell. Its
+   download server is slow; if winget stalls, take the installer from the
+   website.
+2. From the SIT checkout in WSL, with the headphones you use named by a part of
+   their Windows name, most preferred first:
+
+   ```bash
+   powershell.exe -ExecutionPolicy Bypass \
+     -File "$(wslpath -w scripts/windows/install-sit-audio.ps1)" \
+     -Headphones 'WH-1000XM5,AirPods' -ConfigureTeams
+   ```
+
+   The speakers and the microphone default to the current Windows defaults;
+   pass `-Speakers` or `-Microphone` with a part of a device name to choose
+   others. The choice is stored in `%LOCALAPPDATA%\sit-audio\config.json`;
+   running the installer again keeps what is not given again.
+3. In Voicemeeter, enable **Menu → System Tray (Run as Icon)** once, so it
+   runs without a window.
+4. Set the meeting app's speaker to **Voicemeeter Input** and its microphone to
+   your real microphone, not to *Default*. `-ConfigureTeams` does this for the
+   new Microsoft Teams: it closes Teams, edits its device choice and starts it
+   again, keeping `cmd_settings.json.before-sit-audio` as a backup; it refuses
+   while a microphone is in use. Never give the meeting app *Voicemeeter Out
+   B1* as its microphone: the other side would hear themselves.
+
+In SIT, record with the microphone *RDP Source*. Without headphones the
+microphone also picks up the call from the speakers, so the far end is heard
+twice; SIT's echo removal needs two tracks and cannot help on this single
+mixed one. If a recording stays silent after the setup, run `wsl --shutdown`
+once: WSLg may still forward the input that was the default when it started.
+
+The watcher logs each change to `%LOCALAPPDATA%\sit-audio\watch.log`. Run
+`sit-audio.ps1` from that folder without `-Watch` for a single pass that prints
+the current routing. To remove the task and its files (Voicemeeter and the
+default devices stay as they are):
+
+```bash
+powershell.exe -ExecutionPolicy Bypass \
+  -File "$(wslpath -w scripts/windows/install-sit-audio.ps1)" -Uninstall
+```
+
+**Recording meetings automatically.** With `-AutoRecord on` the same watcher
+also starts SIT when a call starts:
+
+```bash
+powershell.exe -ExecutionPolicy Bypass \
+  -File "$(wslpath -w scripts/windows/install-sit-audio.ps1)" -AutoRecord on
+```
+
+A call counts as started when Teams, Zoom, or Chrome, Edge, Firefox or Brave
+captures from a microphone, which the watcher reads from the Windows audio
+sessions (what the volume mixer shows). For a browser, one of its windows must
+also be titled like a Google Meet call (`Meet - …`) when the call starts, since
+browsers use the microphone for other things too. The watcher then records
+*RDP Source* in SIT and shows a Windows notification. About 30 s after the app
+stops capturing, so a rejoin or a device switch does not split it, it saves the
+recording as `Meetings/<App> <date> <time>` and starts its transcription with
+the language detected automatically, as **Stop & Save** does. Meeting apps
+usually keep capturing while you are muted; one that does not ends the
+recording 30 s into a mute. A recording you started yourself is never
+stopped or saved by the watcher, and nothing is started while SIT holds an
+unsaved recording, which a new one would overwrite.
+
+The meeting app's speaker must be *Voicemeeter Input*, or the other side is not
+in the recording: set it once in Zoom's audio settings and in Google Meet's
+settings in the browser (`-ConfigureTeams` covers Teams). Recording starts as
+soon as the app opens the microphone, so a pre-join screen with a microphone
+preview is recorded too; trim it in the **Transcript** step. The other
+participants are not told by Teams or Zoom that SIT records them: tell them.
+
+The settings live under `autoRecord` in `config.json`: `enabled`, `language`
+(`""` detects it), `folder`, `stopAfterSeconds`, and optionally `apps`, a list
+of `{"name", "match", "title"}` that replaces the built-in one (`match` holds
+process names without `.exe`; a capturing process matches when it or one of its
+parent processes has one of them). Run the installer again after editing it: it
+restarts the watcher. `-AutoRecord off` turns it off again.
 
 ### 2. Fedora
 
